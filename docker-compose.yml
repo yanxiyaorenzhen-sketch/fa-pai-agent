@@ -1,0 +1,138 @@
+version: '3.8'
+
+services:
+  # Frontend - Nginx serving React static files
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: fapai-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+      - ai-service
+    networks:
+      - fapai-network
+    restart: unless-stopped
+    volumes:
+      # Mount nginx logs for debugging
+      - frontend-logs:/var/log/nginx
+
+  # Backend - NestJS API server
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: fapai-backend
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - DATABASE_HOST=db
+      - DATABASE_PORT=3306
+      - DATABASE_USER=${DB_USER:-fapai}
+      - DATABASE_PASSWORD=${DB_PASSWORD:-fapai123}
+      - DATABASE_NAME=${DB_NAME:-fapai_db}
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - JWT_SECRET=${JWT_SECRET:-your-secret-key-change-in-production}
+      - AI_SERVICE_URL=http://ai-service:8000
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - fapai-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # AI Service - FastAPI for AI processing
+  ai-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.ai-service
+    container_name: fapai-ai-service
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - DATABASE_URL=${DATABASE_URL:-}
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_started
+    networks:
+      - fapai-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Database - MySQL
+  db:
+    image: mysql:8.0
+    container_name: fapai-mysql
+    ports:
+      - "3306:3306"
+    environment:
+      - MYSQL_ROOT_PASSWORD=${DB_ROOT_PASSWORD:-root123}
+      - MYSQL_DATABASE=${DB_NAME:-fapai_db}
+      - MYSQL_USER=${DB_USER:-fapai}
+      - MYSQL_PASSWORD=${DB_PASSWORD:-fapai123}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      # Initialize database with schema (optional)
+      # - ./initdb:/docker-entrypoint-initdb.d
+    networks:
+      - fapai-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_ROOT_PASSWORD:-root123}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+
+  # Redis - Caching and session management
+  redis:
+    image: redis:7-alpine
+    container_name: fapai-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - fapai-network
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+# Networks
+networks:
+  fapai-network:
+    driver: bridge
+
+# Volumes
+volumes:
+  mysql-data:
+    driver: local
+  redis-data:
+    driver: local
+  frontend-logs:
+    driver: local
